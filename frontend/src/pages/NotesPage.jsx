@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import AudioRecorderModal from '../components/AudioRecorderModal';
+import { Mic } from '../components/Icons';
 import { useTheme } from '../context/ThemeContext';
 import api from '../api/axios';
 import { getPendingUploads, removePendingUpload } from '../utils/offlineUploads';
@@ -251,7 +252,6 @@ export default function NotesPage() {
 
   // Total counts
   const totalAudioCount = useMemo(() => allNotes.filter(n => n.file_type === 'audio_lecture').length, [allNotes]);
-  const totalDocsCount = useMemo(() => allNotes.filter(n => n.file_type !== 'audio_lecture').length, [allNotes]);
 
   // Filter notes by unit and media type
   const displayedNotes = useMemo(() => {
@@ -261,8 +261,6 @@ export default function NotesPage() {
     }
     if (mediaFilter === 'audio') {
       result = result.filter(n => n.file_type === 'audio_lecture');
-    } else if (mediaFilter === 'docs') {
-      result = result.filter(n => n.file_type !== 'audio_lecture');
     }
     return result;
   }, [allNotes, activeUnitCode, mediaFilter]);
@@ -624,7 +622,7 @@ export default function NotesPage() {
               </div>
             </header>
 
-            {/* Media Filter Tabs (All / Audio Lectures / Documents) */}
+            {/* Media Filter Tabs (All / Lecture Recordings) */}
             <div className={`flex items-center gap-2 mb-6 border-b pb-3 flex-wrap ${isDark ? 'border-white/5' : 'border-slate-200'}`}>
               <button
                 onClick={() => setMediaFilter('all')}
@@ -637,7 +635,7 @@ export default function NotesPage() {
                 }`}
               >
                 <span>All Materials</span>
-                <span className="opacity-75 text-[10px]">({notes.length})</span>
+                <span className="opacity-75 text-[10px]">({allNotes.length})</span>
               </button>
 
               <button
@@ -650,7 +648,8 @@ export default function NotesPage() {
                     : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border-rose-200'
                 }`}
               >
-                <span>🎙️ Lecture Recordings</span>
+                <Mic className="w-3.5 h-3.5" />
+                <span>Lecture Recordings</span>
                 <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${
                   mediaFilter === 'audio'
                     ? 'bg-white/20 text-white'
@@ -660,20 +659,6 @@ export default function NotesPage() {
                 }`}>
                   {totalAudioCount}
                 </span>
-              </button>
-
-              <button
-                onClick={() => setMediaFilter('docs')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition flex items-center gap-1.5 border ${
-                  mediaFilter === 'docs'
-                    ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-sm'
-                    : isDark
-                    ? 'bg-white/5 text-gray-400 border-transparent hover:text-white'
-                    : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:bg-slate-50'
-                }`}
-              >
-                <span>📄 Documents &amp; Slides</span>
-                <span className="opacity-75 text-[10px]">({totalDocsCount})</span>
               </button>
             </div>
 
