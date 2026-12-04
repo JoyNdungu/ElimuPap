@@ -21,6 +21,13 @@ export default function UploadNotesPage() {
   const [uploadResults, setUploadResults] = useState([]); // per-file results
   const [error, setError] = useState('');
 
+  // Inline Create Unit state (so users never lose selected files)
+  const [showNewUnitForm, setShowNewUnitForm] = useState(false);
+  const [newUnitCode, setNewUnitCode] = useState('');
+  const [newUnitName, setNewUnitName] = useState('');
+  const [creatingUnit, setCreatingUnit] = useState(false);
+  const [newUnitError, setNewUnitError] = useState('');
+
   const VALID_TYPES = [
     'application/pdf',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -71,6 +78,48 @@ export default function UploadNotesPage() {
   const removeFile = (idx) => {
     setFiles(prev => prev.filter((_, i) => i !== idx));
     setUploadResults([]);
+  };
+
+  const handleCreateUnitInline = async () => {
+    const cleanCode = newUnitCode.trim().toUpperCase();
+    const cleanName = newUnitName.trim();
+    if (!cleanCode || !cleanName) {
+      setNewUnitError('Please enter both a unit code and unit name.');
+      return;
+    }
+    setCreatingUnit(true);
+    setNewUnitError('');
+    try {
+      const token = localStorage.getItem('elimupap_token');
+      const res = await api.post(
+        '/units/',
+        { unit_code: cleanCode, unit_name: cleanName, topics: [] },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const created = res.data;
+      setUnits(prev => [...prev, created]);
+      setSelectedUnit(created.unit_code);
+      setNewUnitCode('');
+      setNewUnitName('');
+      setShowNewUnitForm(false);
+      window.dispatchEvent(new CustomEvent('elimupap:data-changed'));
+    } catch (err) {
+      if (!err?.response) {
+        // Offline fallback: let user tag the upload with this unit code immediately
+        setUnits(prev => [
+          ...prev.filter(u => (u.unit_code || '').toUpperCase() !== cleanCode),
+          { id: `local_unit_${Date.now()}`, unit_code: cleanCode, unit_name: cleanName },
+        ]);
+        setSelectedUnit(cleanCode);
+        setNewUnitCode('');
+        setNewUnitName('');
+        setShowNewUnitForm(false);
+      } else {
+        setNewUnitError(err?.response?.data?.detail || 'Could not create unit.');
+      }
+    } finally {
+      setCreatingUnit(false);
+    }
   };
 
   const handleDragOver = (e) => { e.preventDefault(); setIsDragging(true); };
@@ -304,12 +353,36 @@ export default function UploadNotesPage() {
 
             {/* ── Unit Selector ── */}
             <div>
-              <label className={`block text-[10px] font-bold uppercase tracking-[0.1em] mb-2 ${isDark ? 'text-gray-400' : 'text-slate-600'}`}>
-                Registered Unit <span className="normal-case font-normal text-slate-500">(optional)</span>
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <label className={`block text-[10px] font-bold uppercase tracking-[0.1em] ${isDark ? 'text-gray-400' : 'text-slate-600'}`}>
+                  Registered Unit <span className="normal-case font-normal text-slate-500">(optional)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewUnitError('');
+                    setShowNewUnitForm(v => !v);
+                  }}
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border transition flex items-center gap-1 ${
+                    isDark
+                      ? 'bg-[#2563EB]/15 text-blue-300 border-[#2563EB]/30 hover:bg-[#2563EB]/25'
+                      : 'bg-blue-50 text-[#2563EB] border-blue-200 hover:bg-blue-100'
+                  }`}
+                >
+                  {showNewUnitForm ? 'Close' : '+ New Unit'}
+                </button>
+              </div>
               <select
                 value={selectedUnit}
-                onChange={e => setSelectedUnit(e.target.value)}
+                onChange={e => {
+                  const val = e.target.value;
+                  if (val === '__CREATE_NEW__') {
+                    setNewUnitError('');
+                    setShowNewUnitForm(true);
+                  } else {
+                    setSelectedUnit(val);
+                  }
+                }}
                 className={`w-full px-4 py-2.5 rounded-lg text-sm border focus:outline-none focus:ring-1 focus:ring-[#2563EB] ${isDark ? 'bg-[#11111a] border-[#2d2d4a] text-white' : 'bg-white border-slate-200 text-slate-900'
                   }`}
               >
@@ -317,10 +390,84 @@ export default function UploadNotesPage() {
                 {units.map(u => (
                   <option key={u.id} value={u.unit_code}>{u.unit_code} — {u.unit_name}</option>
                 ))}
+                <option value="__CREATE_NEW__">+ Create new unit…</option>
               </select>
-              {units.length === 0 && (
+
+              {showNewUnitForm && (
+                <div
+                  className={`mt-3 p-4 rounded-xl border space-y-3 animate-slide-up ${
+                    isDark ? 'bg-[#1F1F2A] border-[#2563EB]/35' : 'bg-blue-50/50 border-blue-200'
+                  }`}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCreateUnitInline();
+                    }
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <p className={`text-xs font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      Create &amp; Select New Unit
+                    </p>
+                    <span className="text-[10px] text-slate-500">Your selected files stay kept</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      placeholder="Unit Code (e.g. CIT 3102)"
+                      value={newUnitCode}
+                      onChange={e => setNewUnitCode(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-lg text-xs sm:text-sm font-mono uppercase border focus:outline-none focus:ring-1 focus:ring-[#2563EB] ${
+                        isDark ? 'bg-[#11111a] border-[#2d2d4a] text-white' : 'bg-white border-slate-200 text-slate-900'
+                      }`}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Unit Name (e.g. ICT Governance)"
+                      value={newUnitName}
+                      onChange={e => setNewUnitName(e.target.value)}
+                      className={`w-full px-3 py-2 rounded-lg text-xs sm:text-sm border focus:outline-none focus:ring-1 focus:ring-[#2563EB] ${
+                        isDark ? 'bg-[#11111a] border-[#2d2d4a] text-white' : 'bg-white border-slate-200 text-slate-900'
+                      }`}
+                    />
+                  </div>
+                  {newUnitError && (
+                    <p className={`text-xs ${isDark ? 'text-rose-400' : 'text-rose-600'}`}>{newUnitError}</p>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={creatingUnit}
+                      onClick={() => setShowNewUnitForm(false)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+                        isDark ? 'bg-white/5 text-gray-300 hover:bg-white/10' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={creatingUnit}
+                      onClick={handleCreateUnitInline}
+                      className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition disabled:opacity-50"
+                    >
+                      {creatingUnit ? 'Creating…' : 'Save & Select Unit'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {units.length === 0 && !showNewUnitForm && (
                 <p className={`text-[11px] mt-2 ${isDark ? 'text-amber-400' : 'text-amber-600'}`}>
-                  No units registered yet. <a href="/notes" className="underline font-semibold">Add a unit first</a> to organise your notes.
+                  No units registered yet.{' '}
+                  <button
+                    type="button"
+                    onClick={() => setShowNewUnitForm(true)}
+                    className="underline font-semibold"
+                  >
+                    Create a unit right here
+                  </button>{' '}
+                  to organise your notes.
                 </p>
               )}
             </div>

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, status, Header, Depends
 from typing import List, Optional
-from database import units_collection, notes_collection
+from database import units_collection, notes_collection, exams_collection
 from models.unit import UnitCreate, UnitUpdate
 from utils.auth import decode_token
 from bson import ObjectId
@@ -55,16 +55,41 @@ def create_unit(unit: UnitCreate, user_id: str = Depends(get_current_user_id)):
 
 @router.put("/{unit_id}")
 def update_unit(unit_id: str, unit: UnitUpdate, user_id: str = Depends(get_current_user_id)):
-    """Update an existing unit."""
-    existing = units_collection.find_one({"_id": ObjectId(unit_id), "user_id": ObjectId(user_id)})
+    """Update an existing unit (name, code, or topics) and keep linked notes/exams in sync."""
+    if not ObjectId.is_valid(unit_id):
+        raise HTTPException(status_code=400, detail="Invalid unit ID.")
+
+    user_obj_id = ObjectId(user_id) if ObjectId.is_valid(user_id) else None
+    user_query = {"$or": [{"user_id": user_obj_id}, {"user_id": user_id}]} if user_obj_id else {"user_id": user_id}
+    existing = units_collection.find_one({"_id": ObjectId(unit_id), **user_query})
     if not existing:
         raise HTTPException(status_code=404, detail="Unit not found.")
 
     update_data = {}
+    old_code = (existing.get("unit_code") or "").strip()
+    new_code = None
+
     if unit.unit_code is not None:
-        update_data["unit_code"] = unit.unit_code
+        cleaned_code = unit.unit_code.strip().upper()
+        if not cleaned_code:
+            raise HTTPException(status_code=400, detail="Unit code cannot be empty.")
+        if cleaned_code != old_code.upper():
+            dup = units_collection.find_one({
+                "_id": {"$ne": ObjectId(unit_id)},
+                **user_query,
+                "unit_code": cleaned_code,
+            })
+            if dup:
+                raise HTTPException(status_code=400, detail=f"Unit code {cleaned_code} is already registered.")
+            new_code = cleaned_code
+        update_data["unit_code"] = cleaned_code
+
     if unit.unit_name is not None:
-        update_data["unit_name"] = unit.unit_name
+        cleaned_name = unit.unit_name.strip()
+        if not cleaned_name:
+            raise HTTPException(status_code=400, detail="Unit name cannot be empty.")
+        update_data["unit_name"] = cleaned_name
+
     if unit.topics is not None:
         update_data["topics"] = unit.topics
 
@@ -73,6 +98,15 @@ def update_unit(unit_id: str, unit: UnitUpdate, user_id: str = Depends(get_curre
             {"_id": ObjectId(unit_id)},
             {"$set": update_data}
         )
+        if new_code and old_code:
+            notes_collection.update_many(
+                {**user_query, "unit_code": old_code},
+                {"$set": {"unit_code": new_code}}
+            )
+            exams_collection.update_many(
+                {**user_query, "unit_code": old_code},
+                {"$set": {"unit_code": new_code}}
+            )
 
     updated = units_collection.find_one({"_id": ObjectId(unit_id)})
     updated["id"] = str(updated["_id"])

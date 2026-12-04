@@ -27,6 +27,8 @@ export default function NotesPage() {
   const [unitCode, setUnitCode] = useState('');
   const [unitName, setUnitName] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [editUnitTarget, setEditUnitTarget] = useState(null); // { id, unit_code, unit_name, original_code }
+  const [isUpdatingUnit, setIsUpdatingUnit] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null); // { type: 'note' | 'unit', id, title, code }
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -110,6 +112,54 @@ export default function NotesPage() {
       code,
       title: name ? `${code} — ${name}` : code,
     });
+  };
+
+  const handleOpenEditUnit = (unit) => {
+    if (!unit?.id || unit.id.startsWith('virtual_')) return;
+    setError('');
+    setEditUnitTarget({
+      id: unit.id,
+      unit_code: unit.unit_code || '',
+      unit_name: unit.unit_name || '',
+      original_code: unit.unit_code || '',
+    });
+  };
+
+  const handleSaveEditUnit = async (e) => {
+    e.preventDefault();
+    if (!editUnitTarget || isUpdatingUnit) return;
+    const cleanCode = editUnitTarget.unit_code.trim().toUpperCase();
+    const cleanName = editUnitTarget.unit_name.trim();
+    if (!cleanCode || !cleanName) return;
+
+    setIsUpdatingUnit(true);
+    setError('');
+    try {
+      const token = localStorage.getItem('elimupap_token');
+      const res = await api.put(
+        `/units/${editUnitTarget.id}`,
+        { unit_code: cleanCode, unit_name: cleanName },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const updatedUnit = res.data;
+      setUnits(prev => prev.map(u => (u.id === editUnitTarget.id ? updatedUnit : u)));
+      if (editUnitTarget.original_code && cleanCode !== editUnitTarget.original_code.toUpperCase()) {
+        setNotes(prev => prev.map(n =>
+          (n.unit_code || '').toUpperCase() === editUnitTarget.original_code.toUpperCase()
+            ? { ...n, unit_code: cleanCode }
+            : n
+        ));
+        if (activeUnitCode.toUpperCase() === editUnitTarget.original_code.toUpperCase()) {
+          setActiveUnitCode(cleanCode);
+        }
+      }
+      window.dispatchEvent(new CustomEvent('elimupap:data-changed'));
+      setEditUnitTarget(null);
+    } catch (err) {
+      setError(err?.response?.data?.detail || 'Failed to update unit.');
+    } finally {
+      setIsUpdatingUnit(false);
+    }
   };
 
   const handleDeleteNote = (note, e) => {
@@ -511,18 +561,37 @@ export default function NotesPage() {
             {/* Header with Title and Actions */}
             <header className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <div className="flex items-center gap-3 mb-1">
+                <div className="flex items-center gap-2.5 mb-1 flex-wrap">
                   <h2 className={`text-2xl font-display ${isDark ? 'text-white' : 'text-slate-900'}`}>
                     {activeUnitObj.unit_name}
                   </h2>
                   {activeUnitCode !== 'ALL' && !activeUnitObj.id?.startsWith('virtual_') && (
-                    <button
-                      onClick={() => handleDeleteUnit(activeUnitObj.id, activeUnitObj.unit_code, activeUnitObj.unit_name)}
-                      className={`transition-colors ${isDark ? 'text-gray-500 hover:text-red-400' : 'text-slate-400 hover:text-red-600'}`}
-                      title="Delete Unit"
-                    >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditUnit(activeUnitObj)}
+                        className={`p-1.5 rounded-lg transition-colors ${
+                          isDark ? 'text-gray-400 hover:text-blue-300 hover:bg-white/5' : 'text-slate-500 hover:text-[#2563EB] hover:bg-blue-50'
+                        }`}
+                        title="Rename Unit / Edit Code"
+                        aria-label="Rename Unit"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteUnit(activeUnitObj.id, activeUnitObj.unit_code, activeUnitObj.unit_name)}
+                        className={`p-1.5 rounded-lg transition-colors ${
+                          isDark ? 'text-gray-400 hover:text-red-400 hover:bg-white/5' : 'text-slate-500 hover:text-red-600 hover:bg-rose-50'
+                        }`}
+                        title="Delete Unit"
+                        aria-label="Delete Unit"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                      </button>
+                    </div>
                   )}
                 </div>
                 <p className={`text-xs font-mono ${isDark ? 'text-gray-400' : 'text-slate-500'}`}>
@@ -817,6 +886,85 @@ export default function NotesPage() {
           fetchData();
         }}
       />
+
+      {/* Edit Unit Modal */}
+      {editUnitTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-unit-title"
+          onClick={() => !isUpdatingUnit && setEditUnitTarget(null)}
+        >
+          <div
+            className={`w-full max-w-sm rounded-2xl p-6 shadow-2xl border animate-slide-up ${
+              isDark ? 'bg-[#1F1F2A] border-white/10 text-white' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="edit-unit-title" className="text-base font-bold mb-1">
+              Edit Unit Details
+            </h3>
+            <p className={`text-xs mb-4 ${isDark ? 'text-gray-400' : 'text-slate-500'}`}>
+              Fix a typo in the unit name or unit code. Linked notes stay attached automatically.
+            </p>
+            <form onSubmit={handleSaveEditUnit} className="space-y-3">
+              <div>
+                <label className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${isDark ? 'text-gray-400' : 'text-slate-500'}`}>
+                  Unit Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={editUnitTarget.unit_name}
+                  onChange={(e) => setEditUnitTarget(prev => ({ ...prev, unit_name: e.target.value }))}
+                  placeholder="e.g. Organization Theory & Behavior"
+                  className={`w-full px-3 py-2 rounded-xl text-sm border focus:outline-none focus:ring-2 focus:ring-[#2563EB] ${
+                    isDark ? 'text-white bg-[#11111a] border-[#2d2d4a]' : 'text-slate-900 bg-[#f8fafc] border-slate-200'
+                  }`}
+                />
+              </div>
+              <div>
+                <label className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${isDark ? 'text-gray-400' : 'text-slate-500'}`}>
+                  Unit Code
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editUnitTarget.unit_code}
+                  onChange={(e) => setEditUnitTarget(prev => ({ ...prev, unit_code: e.target.value }))}
+                  placeholder="e.g. NBA 2101"
+                  className={`w-full px-3 py-2 rounded-xl text-sm font-mono uppercase border focus:outline-none focus:ring-2 focus:ring-[#2563EB] ${
+                    isDark ? 'text-white bg-[#11111a] border-[#2d2d4a]' : 'text-slate-900 bg-[#f8fafc] border-slate-200'
+                  }`}
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={isUpdatingUnit}
+                  onClick={() => setEditUnitTarget(null)}
+                  className={`px-4 py-2 rounded-xl text-xs font-semibold border transition disabled:opacity-50 ${
+                    isDark
+                      ? 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/10'
+                      : 'bg-[#f8fafc] border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingUnit}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-sm transition disabled:opacity-60"
+                >
+                  {isUpdatingUnit ? 'Saving…' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Delete Confirmation Alert Modal */}
       {deleteTarget && (
