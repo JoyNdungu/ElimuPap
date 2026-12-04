@@ -332,6 +332,12 @@ export function generateOfflineQuiz(note, numQuestions = 5) {
         options,
         correct_answer: d.term,
         explanation: `${d.term}: ${d.definition}`,
+        verification: {
+          status: 'verified',
+          confidence: 95,
+          verdict: 'Extracted directly from your local note text.',
+          source_quote: `${d.term}: ${d.definition}`.slice(0, 200),
+        },
       });
     });
   }
@@ -344,6 +350,12 @@ export function generateOfflineQuiz(note, numQuestions = 5) {
       options: [],
       correct_answer: ans,
       explanation: ans,
+      verification: {
+        status: 'verified',
+        confidence: 90,
+        verdict: 'Derived directly from extracted sentences in your local note.',
+        source_quote: String(ans).slice(0, 200),
+      },
     });
   });
 
@@ -354,6 +366,12 @@ export function generateOfflineQuiz(note, numQuestions = 5) {
       options: [],
       correct_answer: summary.deck_overview,
       explanation: summary.summary,
+      verification: {
+        status: 'partially_verified',
+        confidence: 70,
+        verdict: 'Generated from local note title/overview.',
+        source_quote: String(summary.deck_overview || '').slice(0, 200),
+      },
     });
   }
 

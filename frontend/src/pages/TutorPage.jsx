@@ -12,14 +12,18 @@ import {
   HelpCircle,
   Layers,
   Lightbulb,
+  Loader2,
   MessageSquare,
   Mic,
   RefreshCw,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Target,
   Zap,
 } from '../components/Icons';
+import FactCheckBadge from '../components/FactCheckBadge';
+import { getCachedResponse } from '../utils/offlineCache';
 
 function createConversationId() {
   return `conv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -400,6 +404,8 @@ export default function TutorPage() {
   // Tutor Modes: 'tutor' | 'exam_drill' | 'simple_analogy' | 'quiz'
   const [tutorMode, setTutorMode]   = useState(() => initialSession?.mode || 'tutor');
   const [copiedId, setCopiedId]     = useState(null);
+  const [verifications, setVerifications] = useState({});
+  const [verifyingId, setVerifyingId]     = useState(null);
   const [messages, setMessages]     = useState(() => initialSession?.messages || []);
   const [input, setInput]           = useState('');
   const [isTyping, setIsTyping]     = useState(false);
@@ -558,6 +564,8 @@ export default function TutorPage() {
     hasUserInteractedRef.current = false;
     setActiveConvId(freshId);
     setMessages([]);
+    setVerifications({});
+    setVerifyingId(null);
     try { localStorage.setItem(ACTIVE_KEY, '__new__'); } catch {}
     if (isMobile) setPanelOpen(false);
   };
@@ -567,6 +575,8 @@ export default function TutorPage() {
     hasUserInteractedRef.current = true;
     setActiveConvId(conv.id);
     setMessages(conv.messages || []);
+    setVerifications({});
+    setVerifyingId(null);
     setTutorMode(conv.mode || 'tutor');
     if (conv.note_id) {
       setActiveNote({
@@ -624,6 +634,78 @@ export default function TutorPage() {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleVerifyMessage = async (msg) => {
+    if (!msg?.content || verifyingId === msg.id) return;
+    if (!activeNote?.id) {
+      setVerifications(prev => ({
+        ...prev,
+        [msg.id]: {
+          status: 'no_note',
+          confidence: 0,
+          verdict: 'Select a study note from Notes & Menu first so the verifier can cross-check this answer.',
+          source_quote: '',
+          discrepancy: '',
+        },
+      }));
+      return;
+    }
+
+    setVerifyingId(msg.id);
+    try {
+      const token = localStorage.getItem('elimupap_token');
+      const res = await api.post(
+        '/ai/verify',
+        { note_id: activeNote.id, claim: msg.content, context_type: 'tutor' },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setVerifications(prev => ({ ...prev, [msg.id]: res.data }));
+    } catch (err) {
+      // Offline lexical fallback against locally cached note text
+      const cachedNote = getCachedResponse('get', `/notes/${activeNote.id}`, null);
+      const rawText = (cachedNote?.extracted_text || '').trim();
+      if (rawText) {
+        const claimTokens = [...new Set((msg.content.toLowerCase().match(/[a-z0-9]{4,}/g) || []))];
+        const sentences = rawText.split(/(?<=[.!?])\s+|\n+/).map(s => s.trim()).filter(s => s.length >= 15);
+        let bestScore = 0;
+        let bestSentence = '';
+        for (const s of sentences) {
+          const low = s.toLowerCase();
+          const hits = claimTokens.filter(t => low.includes(t)).length;
+          const ratio = claimTokens.length ? hits / Math.min(claimTokens.length, 15) : 0;
+          if (ratio > bestScore) {
+            bestScore = ratio;
+            bestSentence = s;
+          }
+        }
+        const status = bestScore >= 0.4 ? 'verified' : (bestScore >= 0.2 ? 'partially_verified' : 'unverified');
+        setVerifications(prev => ({
+          ...prev,
+          [msg.id]: {
+            status,
+            confidence: Math.max(15, Math.min(95, Math.round(bestScore * 100))),
+            verdict: status === 'unverified'
+              ? 'Offline check found low direct overlap with your cached note.'
+              : 'Checked offline against your locally cached note text.',
+            source_quote: bestSentence.slice(0, 200),
+            note_title: activeNote.title,
+          },
+        }));
+      } else {
+        setVerifications(prev => ({
+          ...prev,
+          [msg.id]: {
+            status: 'unverified',
+            confidence: 0,
+            verdict: err?.response?.data?.detail || 'Could not reach the fact-verifier right now.',
+            source_quote: '',
+          },
+        }));
+      }
+    } finally {
+      setVerifyingId(null);
+    }
   };
 
   const handleSendPrompt = async (customPrompt) => {
@@ -1051,26 +1133,49 @@ export default function TutorPage() {
                             : 'bg-[#2563EB] text-white rounded-tr-sm font-medium'
                         }`}
                       >
-                        {/* Assistant Header Strip (Badge + Copy Button) */}
+                        {/* Assistant Header Strip (Badge + Fact-Verify + Copy Button) */}
                         {isAssistant && (
-                          <div className={`flex items-center justify-between pb-2 mb-3 border-b text-xs ${isDark ? 'border-white/5' : 'border-slate-200'}`}>
+                          <div className={`flex items-center justify-between gap-2 pb-2 mb-3 border-b text-xs ${isDark ? 'border-white/5' : 'border-slate-200'}`}>
                             <span className={`text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 font-mono ${isDark ? 'text-blue-300' : 'text-[#2563EB]'}`}>
                               <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB]"></span>
                               ElimuPap Mentor
                             </span>
-                            <button
-                              onClick={() => handleCopy(msg.id, msg.content)}
-                              className={`text-[11px] px-2 py-0.5 rounded-md transition flex items-center gap-1 ${
-                                isDark ? 'text-gray-400 hover:text-white hover:bg-white/5' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-                              }`}
-                              title="Copy response"
-                            >
-                              {copiedId === msg.id ? (
-                                <span className="text-emerald-500 font-semibold">✓ Copied</span>
-                              ) : (
-                                <span>Copy</span>
+                            <div className="flex items-center gap-1.5">
+                              {!msg.content.startsWith('🎯 **Context Loaded:**') && !msg.content.startsWith('⚠️') && msg.content.trim().length > 20 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleVerifyMessage(msg)}
+                                  disabled={verifyingId === msg.id}
+                                  className={`text-[11px] px-2 py-0.5 rounded-md transition flex items-center gap-1 border ${
+                                    verifications[msg.id]?.status === 'verified'
+                                      ? (isDark ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30' : 'text-emerald-700 bg-emerald-50 border-emerald-200')
+                                      : isDark
+                                        ? 'text-blue-300 hover:text-white bg-blue-500/10 hover:bg-blue-500/20 border-blue-500/25'
+                                        : 'text-[#1D4ED8] hover:text-blue-900 bg-blue-50 hover:bg-blue-100 border-blue-200'
+                                  } disabled:opacity-50`}
+                                  title="Cross-check this answer against your selected study note"
+                                >
+                                  {verifyingId === msg.id ? (
+                                    <><Loader2 className="w-3 h-3" /><span>Verifying…</span></>
+                                  ) : (
+                                    <><ShieldCheck className="w-3.5 h-3.5" /><span>{verifications[msg.id] ? 'Re-verify' : 'Verify vs Note'}</span></>
+                                  )}
+                                </button>
                               )}
-                            </button>
+                              <button
+                                onClick={() => handleCopy(msg.id, msg.content)}
+                                className={`text-[11px] px-2 py-0.5 rounded-md transition flex items-center gap-1 ${
+                                  isDark ? 'text-gray-400 hover:text-white hover:bg-white/5' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                                }`}
+                                title="Copy response"
+                              >
+                                {copiedId === msg.id ? (
+                                  <span className="text-emerald-500 font-semibold">✓ Copied</span>
+                                ) : (
+                                  <span>Copy</span>
+                                )}
+                              </button>
+                            </div>
                           </div>
                         )}
 
@@ -1106,6 +1211,9 @@ export default function TutorPage() {
                             >
                               {msg.content}
                             </ReactMarkdown>
+                            {verifications[msg.id] && (
+                              <FactCheckBadge verification={verifications[msg.id]} isDark={isDark} />
+                            )}
                           </div>
                         ) : (
                           <p className="whitespace-pre-wrap text-white">{msg.content}</p>

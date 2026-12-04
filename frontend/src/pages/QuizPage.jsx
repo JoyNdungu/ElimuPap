@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
+import FactCheckBadge from '../components/FactCheckBadge';
+import { FileText, ShieldCheck, Loader2 } from '../components/Icons';
 import api from '../api/axios';
 import { getPendingUploadById } from '../utils/offlineUploads';
 import { extractTextFromFileClient } from '../utils/offlineExtractor';
@@ -24,6 +26,7 @@ export default function QuizPage() {
   const [currentQuestionIdx, setCurrentQuestionIdx] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState({});
   const [quizFinished, setQuizFinished] = useState(false);
+  const [verifyingIdx, setVerifyingIdx] = useState(null);
 
   const fetchQuiz = async () => {
     setLoading(true);
@@ -146,6 +149,31 @@ export default function QuizPage() {
     setSelectedAnswers({});
     setShowSettings(true);
     setQuizData(null);
+  };
+
+  const handleVerifyQuestion = async (idx, q) => {
+    if (!noteId || verifyingIdx === idx) return;
+    setVerifyingIdx(idx);
+    try {
+      const token = localStorage.getItem('elimupap_token');
+      const claim = `Question: ${q.question}\nCorrect Answer: ${q.correct_answer}\nExplanation: ${q.explanation || ''}`;
+      const res = await api.post(
+        '/ai/verify',
+        { note_id: noteId, claim, context_type: 'quiz' },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setQuizData(prev => {
+        if (!prev?.questions) return prev;
+        const nextQuestions = prev.questions.map((item, qIdx) =>
+          qIdx === idx ? { ...item, verification: res.data } : item
+        );
+        return { ...prev, questions: nextQuestions };
+      });
+    } catch {
+      // ignore if offline without verification backend
+    } finally {
+      setVerifyingIdx(null);
+    }
   };
 
   const calculateScore = () => {
@@ -302,7 +330,7 @@ export default function QuizPage() {
                 ) : (
                   <div className="w-20 h-20 mx-auto rounded-full flex items-center justify-center mb-4"
                     style={{ backgroundColor: 'rgba(91,87,255,0.1)', border: '2px solid #5B57FF' }}>
-                    <span className="text-2xl">✍️</span>
+                    <FileText className="w-8 h-8 text-indigo-400" />
                   </div>
                 )}
 
@@ -379,8 +407,27 @@ export default function QuizPage() {
                         </div>
                       </div>
                       <div className="mt-4 p-4 rounded-xl bg-[#17171F] border border-white/5 ml-10">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-400 mb-1">Detailed Explanation</p>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">Detailed Explanation</p>
+                          {noteId && !noteId.startsWith('offline_upload_') && (
+                            <button
+                              type="button"
+                              onClick={() => handleVerifyQuestion(idx, q)}
+                              disabled={verifyingIdx === idx}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/25 transition disabled:opacity-50"
+                            >
+                              {verifyingIdx === idx ? (
+                                <><Loader2 className="w-3 h-3" /><span>Verifying…</span></>
+                              ) : (
+                                <><ShieldCheck className="w-3.5 h-3.5" /><span>{q.verification ? 'Re-verify' : 'Verify vs Note'}</span></>
+                              )}
+                            </button>
+                          )}
+                        </div>
                         <p className="text-sm text-gray-400 leading-relaxed">{q.explanation}</p>
+                        {q.verification && (
+                          <FactCheckBadge verification={q.verification} isDark={true} />
+                        )}
                       </div>
                     </div>
                   );

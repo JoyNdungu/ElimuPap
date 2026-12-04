@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, HTTPException, Depends
@@ -220,6 +221,261 @@ class QuizRequest(BaseModel):
     note_id: str
     quiz_type: str = "multiple_choice" # "multiple_choice", "text_answer", "combination"
     num_questions: int = 5
+
+
+class VerifyFactRequest(BaseModel):
+    note_id: Optional[str] = None
+    claim: str
+    context_type: Optional[str] = "tutor" # "tutor" | "quiz"
+
+
+_VERIFIER_STOPWORDS = {
+    "the", "and", "for", "that", "with", "this", "from", "are", "was", "were",
+    "have", "has", "had", "not", "but", "can", "will", "all", "one", "two",
+    "what", "when", "where", "which", "who", "how", "why", "its", "their",
+    "they", "them", "these", "those", "into", "also", "than", "then", "such",
+    "only", "other", "about", "between", "your", "note", "notes", "slide",
+}
+
+
+def _extract_key_tokens(text: str) -> set[str]:
+    tokens = re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+    return {t for t in tokens if t not in _VERIFIER_STOPWORDS}
+
+
+def _split_note_sentences(note_text: str) -> list[str]:
+    raw = re.split(r"(?<=[.!?])\s+|\n+", (note_text or "").strip())
+    sentences = []
+    for s in raw:
+        clean = re.sub(r"\s+", " ", s).strip()
+        if len(clean) >= 15:
+            sentences.append(clean)
+    return sentences
+
+
+def _select_relevant_note_excerpts(claim_text: str, note_text: str, top_k: int = 6) -> list[tuple[float, str]]:
+    claim_tokens = _extract_key_tokens(claim_text)
+    sentences = _split_note_sentences(note_text)
+    if not claim_tokens or not sentences:
+        return []
+
+    scored = []
+    for sent in sentences:
+        sent_tokens = _extract_key_tokens(sent)
+        if not sent_tokens:
+            continue
+        overlap = len(claim_tokens & sent_tokens)
+        if overlap > 0:
+            ratio = overlap / max(1, min(len(claim_tokens), len(sent_tokens) + 2))
+            scored.append((ratio, sent))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return scored[:top_k]
+
+
+def _validate_verbatim_quote(quote: str, note_text: str, fallback_quote: str = "") -> str:
+    """Ensure any quote shown to the student actually appears verbatim in the source notes."""
+    clean_q = re.sub(r"\s+", " ", (quote or "").strip().strip('"\''))
+    norm_note = re.sub(r"\s+", " ", (note_text or "").lower())
+    if clean_q and len(clean_q) >= 12 and clean_q.lower() in norm_note:
+        return clean_q
+    if fallback_quote:
+        fb = re.sub(r"\s+", " ", fallback_quote.strip())
+        return fb[:220] + ("…" if len(fb) > 220 else "")
+    return ""
+
+
+def verify_claim_against_note(claim_text: str, note_text: str, client=None) -> dict:
+    """
+    Verify an AI Tutor answer or quiz explanation directly against the student's uploaded note text.
+    Combines deterministic excerpt retrieval with a zero-temperature LLM NLI check.
+    """
+    clean_note = (note_text or "").strip()
+    unreadable_markers = (
+        "This PDF appears to be a scanned document or image-only.",
+        "This document appears to contain no readable text.",
+        "This presentation appears to contain no readable text.",
+        "Audio lecture recorded. You can listen to the original audio recording",
+    )
+    if not clean_note or clean_note == "__EXTRACTING__" or any(clean_note.startswith(m) for m in unreadable_markers):
+        return {
+            "status": "no_note",
+            "confidence": 0,
+            "verdict": "No readable source notes are loaded to verify this response against.",
+            "source_quote": "",
+            "discrepancy": "Select or upload a note with readable text to run automated fact verification.",
+        }
+
+    top_excerpts = _select_relevant_note_excerpts(claim_text, clean_note, top_k=6)
+    best_score, best_sentence = top_excerpts[0] if top_excerpts else (0.0, "")
+    excerpt_block = "\n".join(f"- {s}" for _, s in top_excerpts) if top_excerpts else "No close keyword excerpts matched."
+    condensed = prepare_note_text_for_ai(clean_note, max_chars=3600)
+
+    try:
+        active_client = client or get_grok_client()
+        prompt = f"""
+        You are a strict academic fact-verification auditor. Compare the AI CLAIM strictly against the STUDENT NOTES below.
+        Do NOT use outside knowledge. Only treat facts as supported if they appear in the STUDENT NOTES.
+
+        AI CLAIM TO VERIFY:
+        {claim_text[:1800]}
+
+        CLOSEST MATCHING NOTE EXCERPTS:
+        {excerpt_block}
+
+        STUDENT NOTES:
+        {condensed}
+
+        Classify status strictly as one of:
+        - "verified": All core facts/answers in the claim are supported by the student notes.
+        - "partially_verified": Core topic matches the notes, but some claims, examples, or details go beyond the notes.
+        - "unverified": Key facts are contradicted by the notes OR have no supporting evidence in the notes.
+
+        Return ONLY strict JSON:
+        {{
+          "status": "verified" | "partially_verified" | "unverified",
+          "confidence": 0-100,
+          "verdict": "Concise 1-sentence factual verdict referencing what the notes support or lack",
+          "source_quote": "Short verbatim quote copied directly from STUDENT NOTES (max 25 words, or empty string if none)",
+          "discrepancy": "Brief note on any ungrounded or missing part (empty string if fully verified)"
+        }}
+        """
+        res = execute_groq_completion(
+            client=active_client,
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+            max_tokens=260,
+            temperature=0.0,
+        )
+        parsed = json.loads(res.choices[0].message.content)
+        status = parsed.get("status", "unverified")
+        if status not in {"verified", "partially_verified", "unverified"}:
+            status = "partially_verified" if best_score >= 0.35 else "unverified"
+        confidence = max(0, min(100, int(parsed.get("confidence", round(best_score * 100)))))
+        fallback_q = best_sentence if best_score >= 0.25 else ""
+        quote = _validate_verbatim_quote(parsed.get("source_quote", ""), clean_note, fallback_quote=fallback_q)
+        return {
+            "status": status,
+            "confidence": confidence,
+            "verdict": (parsed.get("verdict") or "Verification completed against your uploaded notes.").strip(),
+            "source_quote": quote,
+            "discrepancy": (parsed.get("discrepancy") or "").strip(),
+        }
+    except Exception as e:
+        print(f"[ai] fact-verify fallback to lexical overlap: {e}")
+        if best_score >= 0.5:
+            status = "verified"
+            verdict = "Key concepts match verbatim excerpts in your uploaded notes (local check)."
+        elif best_score >= 0.25:
+            status = "partially_verified"
+            verdict = "Some terms match your uploaded notes; review the source excerpt below."
+        else:
+            status = "unverified"
+            verdict = "Low direct overlap found in your uploaded notes; inspect the note manually."
+        return {
+            "status": status,
+            "confidence": max(15, min(95, int(round(best_score * 100)))),
+            "verdict": verdict,
+            "source_quote": _validate_verbatim_quote(best_sentence, clean_note, fallback_quote=best_sentence if best_score >= 0.2 else ""),
+            "discrepancy": "" if status == "verified" else "Live AI auditor was unavailable; lexical note-matching was used.",
+        }
+
+
+def verify_quiz_questions_against_note(questions: list, note_text: str, client=None) -> list:
+    """Run a single batch fact-verification pass on generated quiz questions against source notes."""
+    if not questions or not (note_text or "").strip():
+        return questions
+
+    clean_note = note_text.strip()
+    condensed = prepare_note_text_for_ai(clean_note, max_chars=3600)
+    compact_qs = [
+        {
+            "index": i,
+            "question": q.get("question", ""),
+            "correct_answer": q.get("correct_answer", ""),
+            "explanation": q.get("explanation", ""),
+        }
+        for i, q in enumerate(questions)
+    ]
+
+    llm_results = {}
+    try:
+        active_client = client or get_grok_client()
+        prompt = f"""
+        Audit each quiz question and its correct_answer strictly against the STUDENT NOTES below.
+        Return ONLY JSON with a "verifications" array matching each question index.
+
+        QUIZ ITEMS:
+        {json.dumps(compact_qs, indent=2)}
+
+        STUDENT NOTES:
+        {condensed}
+
+        Return strictly JSON:
+        {{
+          "verifications": [
+            {{
+              "index": 0,
+              "status": "verified" | "partially_verified" | "unverified",
+              "confidence": 0-100,
+              "verdict": "Brief 1-sentence check of whether the answer matches the notes",
+              "source_quote": "Exact short verbatim quote from STUDENT NOTES supporting the answer (or empty string)"
+            }}
+          ]
+        }}
+        """
+        res = execute_groq_completion(
+            client=active_client,
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+            max_tokens=700,
+            temperature=0.0,
+        )
+        parsed = json.loads(res.choices[0].message.content)
+        for item in parsed.get("verifications", []):
+            if isinstance(item, dict) and "index" in item:
+                llm_results[int(item["index"])] = item
+    except Exception as e:
+        print(f"[ai] batch quiz verification fallback: {e}")
+
+    enriched = []
+    for idx, q in enumerate(questions):
+        q_copy = dict(q)
+        claim = f"{q.get('question', '')} {q.get('correct_answer', '')}"
+        excerpts = _select_relevant_note_excerpts(claim, clean_note, top_k=1)
+        best_score, best_sent = excerpts[0] if excerpts else (0.0, "")
+        item = llm_results.get(idx)
+
+        if item:
+            status = item.get("status", "unverified")
+            if status not in {"verified", "partially_verified", "unverified"}:
+                status = "partially_verified" if best_score >= 0.3 else "unverified"
+            conf = max(0, min(100, int(item.get("confidence", round(best_score * 100)))))
+            quote = _validate_verbatim_quote(
+                item.get("source_quote", ""),
+                clean_note,
+                fallback_quote=best_sent if best_score >= 0.2 else "",
+            )
+            verdict = (item.get("verdict") or "Checked against your uploaded notes.").strip()
+        else:
+            status = "verified" if best_score >= 0.45 else ("partially_verified" if best_score >= 0.2 else "unverified")
+            conf = max(20, min(95, int(round(best_score * 100))))
+            quote = _validate_verbatim_quote(best_sent, clean_note, fallback_quote=best_sent if best_score >= 0.2 else "")
+            verdict = (
+                "Supported by matching terms in your notes."
+                if status != "unverified"
+                else "Direct quote not detected automatically; review against your notes."
+            )
+
+        q_copy["verification"] = {
+            "status": status,
+            "confidence": conf,
+            "verdict": verdict,
+            "source_quote": quote,
+        }
+        enriched.append(q_copy)
+
+    return enriched
 
 def classify_study_relevance(text: str, client=None) -> tuple[bool, str]:
     """
@@ -736,9 +992,56 @@ async def generate_quiz(req: QuizRequest, user_id: str = Depends(get_current_use
             max_tokens=1200,
             temperature=0.2
         )
-        return json.loads(response.choices[0].message.content)
+        quiz_payload = json.loads(response.choices[0].message.content)
+        raw_questions = quiz_payload.get("questions", [])
+        raw_extracted = (note.get("extracted_text") or "").strip()
+        if raw_questions and raw_extracted and raw_extracted != "__EXTRACTING__":
+            quiz_payload["questions"] = verify_quiz_questions_against_note(
+                raw_questions, raw_extracted, client=client
+            )
+        return quiz_payload
     except Exception as e:
         raise handle_gemini_error(e)
+
+
+@router.post("/verify")
+async def verify_fact_against_note(
+    req: VerifyFactRequest,
+    user_id: str = Depends(get_current_user_id)
+):
+    """Verify an AI Tutor reply or quiz answer directly against the student's uploaded note."""
+    if not (req.claim or "").strip():
+        raise HTTPException(status_code=400, detail="No text provided to verify.")
+
+    note_title = None
+    note_text = ""
+    if req.note_id:
+        user_query = {"$or": [{"user_id": ObjectId(user_id)}, {"user_id": user_id}]} if ObjectId.is_valid(user_id) else {"user_id": user_id}
+        try:
+            note = notes_collection.find_one({"_id": ObjectId(req.note_id), **user_query}) or notes_collection.find_one({"_id": ObjectId(req.note_id)})
+        except Exception:
+            note = None
+        if note:
+            note_title = note.get("title") or note.get("filename") or "Selected Note"
+            note_text = (note.get("extracted_text") or "").strip()
+            if (not note_text or note_text == "__EXTRACTING__") and note.get("file_path"):
+                if os.path.exists(note["file_path"]):
+                    try:
+                        from routers.notes import extract_text_from_file
+                        note_text = extract_text_from_file(note["file_path"], note.get("file_type", ""))
+                    except Exception:
+                        note_text = ""
+
+    client = None
+    try:
+        client = get_grok_client()
+    except Exception:
+        pass
+
+    result = verify_claim_against_note(req.claim, note_text, client=client)
+    if note_title:
+        result["note_title"] = note_title
+    return result
 
 class StudyPlanRequest(BaseModel):
     exam_date: str          # ISO date string e.g. "2026-11-15"
