@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, status, UploadFile, File, Form, De
 from typing import Optional
 from database import notes_collection
 from utils.auth import decode_token
+from utils.analytics import log_usage_event
 from bson import ObjectId
 from datetime import datetime
 
@@ -363,6 +364,12 @@ def upload_note(
     }
     result = notes_collection.insert_one(note_doc)
     note_id = result.inserted_id
+    log_usage_event(
+        user_id,
+        "note_upload",
+        unit_code=note_doc["unit_code"],
+        metadata={"file_type": file_extension, "title": title},
+    )
 
     if not is_plain_text:
         # Kick off extraction in background — upload returns immediately

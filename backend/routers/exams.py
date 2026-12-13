@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from database import exams_collection, units_collection, users_collection
 from utils.auth import decode_token
+from utils.analytics import log_usage_event
 from bson import ObjectId
 from openai import OpenAI
 import base64
@@ -209,6 +210,7 @@ def create_exam(exam: ExamCreate, user_id: str = Depends(get_current_user_id)):
 
     result = exams_collection.insert_one(exam_dict)
     exam_dict["id"] = str(result.inserted_id)
+    log_usage_event(user_id, "exam_added", unit_code=exam.unit_code)
     del exam_dict["_id"]
     del exam_dict["user_id"]
     return exam_dict
@@ -383,6 +385,11 @@ async def parse_timetable(file: UploadFile = File(...), user_id: str = Depends(g
                 ),
             }
 
+        log_usage_event(
+            user_id,
+            "timetable_parsed",
+            metadata={"matched_count": len(created_exams)},
+        )
         return {
             "count": len(created_exams),
             "message": f"Successfully parsed {len(created_exams)} exam(s) for your registered units.",

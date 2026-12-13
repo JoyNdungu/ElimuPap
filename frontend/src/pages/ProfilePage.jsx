@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Sidebar from '../components/Sidebar';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
@@ -21,6 +21,63 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
+
+  // Supervisor / Researcher Analytics Report state
+  const [report, setReport] = useState(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [adminKey, setAdminKey] = useState('');
+  const [reportError, setReportError] = useState('');
+  const [loadingReport, setLoadingReport] = useState(false);
+  const [downloadingCsv, setDownloadingCsv] = useState('');
+
+  const fetchReport = useCallback(async (overrideKey = '') => {
+    setLoadingReport(true);
+    setReportError('');
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+      const keyToUse = (overrideKey || adminKey).trim();
+      if (keyToUse) headers['X-Admin-Key'] = keyToUse;
+      const res = await api.get('/analytics/report', { headers });
+      setReport(res.data);
+      setReportOpen(true);
+    } catch (err) {
+      if (overrideKey || adminKey.trim()) {
+        setReportError(err?.response?.data?.detail || 'Invalid admin key or unauthorized.');
+      }
+    } finally {
+      setLoadingReport(false);
+    }
+  }, [token, adminKey]);
+
+  useEffect(() => {
+    if (token) {
+      fetchReport();
+    }
+  }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleDownloadCsv = async (dataset) => {
+    setDownloadingCsv(dataset);
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+      if (adminKey.trim()) headers['X-Admin-Key'] = adminKey.trim();
+      const baseUrl = (api.defaults.baseURL || import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
+      const res = await fetch(`${baseUrl}/analytics/export.csv?dataset=${encodeURIComponent(dataset)}`, { headers });
+      if (!res.ok) throw new Error('Export failed');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `elimupap_${dataset}_report.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setReportError('Could not download CSV right now.');
+    } finally {
+      setDownloadingCsv('');
+    }
+  };
 
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value });
@@ -150,6 +207,115 @@ export default function ProfilePage() {
               {saving ? 'Saving...' : 'Save Changes'}
             </button>
           </form>
+
+          {/* ── Supervisor / Researcher Analytics Report ── */}
+          <section className="mt-10 pt-6 border-t border-white/10">
+            {report ? (
+              <div className="p-5 sm:p-6 rounded-2xl space-y-5 animate-fade-in" style={{ backgroundColor: '#1F1F2A', border: '1px solid rgba(255,255,255,0.08)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-blue-400">Researcher Telemetry</p>
+                    <h2 className="text-lg font-bold text-white">Supervisor Usage &amp; Evaluation Report</h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fetchReport()}
+                    disabled={loadingReport}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10"
+                  >
+                    {loadingReport ? 'Refreshing…' : 'Refresh Live Data'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {[
+                    { label: 'Signed Up', val: report.overview?.total_registered_users ?? 0 },
+                    { label: 'Total Logins', val: report.overview?.total_logins ?? 0 },
+                    { label: 'Notes Uploaded', val: report.overview?.total_notes_uploaded ?? 0 },
+                    { label: 'Audio Lectures', val: report.overview?.total_audio_lectures ?? 0 },
+                    { label: 'Tutor Messages', val: report.overview?.total_tutor_messages ?? 0 },
+                    { label: 'Quizzes Done', val: report.overview?.total_quizzes_completed ?? 0 },
+                    { label: 'Study Plans', val: report.overview?.total_study_plans_generated ?? 0 },
+                    { label: 'Fact Checks', val: report.overview?.total_fact_verifications ?? 0 },
+                  ].map((item) => (
+                    <div key={item.label} className="p-3 rounded-xl border border-white/5" style={{ backgroundColor: '#11111a' }}>
+                      <p className="text-[10px] uppercase tracking-wider text-gray-400">{item.label}</p>
+                      <p className="text-xl font-bold text-white mt-0.5 font-mono">{item.val}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {report.overview?.average_quiz_score_pct !== null && (
+                  <p className="text-xs text-emerald-300">
+                    Average Recorded Quiz Score: <span className="font-bold font-mono">{report.overview.average_quiz_score_pct}%</span>
+                  </p>
+                )}
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={Boolean(downloadingCsv)}
+                    onClick={() => handleDownloadCsv('users')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition"
+                  >
+                    {downloadingCsv === 'users' ? 'Exporting…' : 'Download Users CSV'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(downloadingCsv)}
+                    onClick={() => handleDownloadCsv('daily')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 transition"
+                  >
+                    {downloadingCsv === 'daily' ? 'Exporting…' : 'Download Daily CSV'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(downloadingCsv)}
+                    onClick={() => handleDownloadCsv('events')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 transition"
+                  >
+                    {downloadingCsv === 'events' ? 'Exporting…' : 'Download Event Log CSV'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setReportOpen(v => !v)}
+                  className="text-xs text-gray-500 hover:text-gray-300 transition"
+                >
+                  {reportOpen ? 'Hide Researcher Analytics' : 'Researcher / Supervisor Analytics Export'}
+                </button>
+                {reportOpen && (
+                  <div className="mt-3 p-4 rounded-xl border border-white/10 space-y-3" style={{ backgroundColor: '#1F1F2A' }}>
+                    <p className="text-xs text-gray-400">
+                      Enter your configured <code className="text-blue-300">ANALYTICS_ADMIN_KEY</code> (or add your email to <code className="text-blue-300">ANALYTICS_ADMIN_EMAILS</code> on Render) to load live student usage data.
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={adminKey}
+                        onChange={(e) => setAdminKey(e.target.value)}
+                        placeholder="Admin key…"
+                        className="flex-1 px-3 py-2 rounded-lg text-xs text-white border focus:outline-none focus:ring-1 focus:ring-[#2563EB]"
+                        style={{ backgroundColor: '#11111a', border: '1px solid #2d2d4a' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => fetchReport(adminKey)}
+                        disabled={loadingReport || !adminKey.trim()}
+                        className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#2563EB] text-white disabled:opacity-50"
+                      >
+                        {loadingReport ? 'Loading…' : 'Unlock'}
+                      </button>
+                    </div>
+                    {reportError && <p className="text-xs text-rose-400">{reportError}</p>}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
 
         </main>
       </div>

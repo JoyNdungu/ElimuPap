@@ -4,7 +4,7 @@ from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 load_dotenv()
 
-from routers import auth, notes, units, study_plan, ai, progress, exams, search
+from routers import auth, notes, units, study_plan, ai, progress, exams, search, analytics
 
 app = FastAPI(
     title="ElimuPap API",
@@ -52,6 +52,7 @@ app.include_router(ai.router)
 app.include_router(progress.router)
 app.include_router(exams.router)
 app.include_router(search.router)
+app.include_router(analytics.router)
 
 @app.on_event("startup")
 def startup_db_indexes():
@@ -72,6 +73,8 @@ def startup_db_indexes():
         db["activity_logs"].create_index([("user_id", pymongo.ASCENDING), ("timestamp", pymongo.ASCENDING)], background=True)
         db["activity_logs"].create_index([("user_id", pymongo.ASCENDING), ("type", pymongo.ASCENDING)], background=True)
         db["activity_logs"].create_index([("user_id", pymongo.ASCENDING), ("unit_code", pymongo.ASCENDING)], background=True)
+        db["analytics_events"].create_index([("event_type", pymongo.ASCENDING), ("timestamp", pymongo.DESCENDING)], background=True)
+        db["analytics_events"].create_index([("user_id", pymongo.ASCENDING), ("timestamp", pymongo.DESCENDING)], background=True)
     except Exception as e:
         print(f"[db] Index verification notice: {e}")
 

@@ -127,12 +127,21 @@ export default function QuizPage() {
       setCurrentQuestionIdx(prev => prev + 1);
     } else {
       setQuizFinished(true);
-      // Log quiz completed
+      // Log quiz completed with score telemetry
+      const mcQuestions = quizData.questions.filter(q => q.type === 'multiple_choice');
+      const mcScore = mcQuestions.reduce((acc, q) => {
+        const origIdx = quizData.questions.indexOf(q);
+        return acc + (selectedAnswers[origIdx] === q.correct_answer ? 1 : 0);
+      }, 0);
       const token = localStorage.getItem('elimupap_token');
-      api.post('/progress/activity', { 
-        type: 'quiz_completed', 
+      api.post('/progress/activity', {
+        type: 'quiz_completed',
         note_id: noteId,
-        metadata: { total_questions: quizData.questions.length }
+        metadata: {
+          total_questions: quizData.questions.length,
+          total_multiple_choice: mcQuestions.length,
+          score: mcScore,
+        }
       }, {
         headers: { Authorization: `Bearer ${token}` }
       }).catch(() => {});

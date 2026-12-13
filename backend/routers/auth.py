@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, status
 from database import users_collection
 from models.user import UserRegister, UserLogin
 from utils.auth import hash_password, verify_password, create_access_token
+from utils.analytics import log_usage_event
 from bson import ObjectId
 from datetime import datetime
 import re
@@ -54,6 +55,15 @@ def register(user: UserRegister):
 
     # Create JWT token containing the user ID
     token = create_access_token({"sub": user_id})
+    log_usage_event(
+        user_id,
+        "signup",
+        metadata={
+            "university": user_doc["university"],
+            "course": user_doc["course"],
+            "year_of_study": user_doc["year_of_study"],
+        },
+    )
 
     return {
         "message": "Registration successful",
@@ -104,6 +114,14 @@ def login(credentials: UserLogin):
 
     # Create new token for this session
     token = create_access_token({"sub": str(user["_id"])})
+    log_usage_event(
+        str(user["_id"]),
+        "login",
+        metadata={
+            "university": user.get("university", ""),
+            "course": user.get("course", ""),
+        },
+    )
 
     return {
         "message": "Login successful",

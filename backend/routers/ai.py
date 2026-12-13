@@ -13,6 +13,7 @@ from database import (
 )
 from bson import ObjectId
 from utils.auth import decode_token
+from utils.analytics import log_usage_event
 from fastapi.security import OAuth2PasswordBearer
 from openai import OpenAI
 import json
@@ -705,6 +706,16 @@ async def tutor_chat(req: TutorRequest, user_id: str = Depends(get_current_user_
         messages.append({"role": role, "content": msg.content})
 
     # Return a StreamingResponse with max_tokens cap
+    log_usage_event(
+        user_id,
+        "tutor_message",
+        metadata={
+            "note_id": req.note_id,
+            "mode": req.mode,
+            "has_context": bool(context_text),
+        },
+    )
+
     def stream_generator():
         try:
             response_stream = client.chat.completions.create(
@@ -914,6 +925,11 @@ async def generate_summary(req: GenerateRequest, user_id: str = Depends(get_curr
     if not req.force_refresh:
         cached = summaries_collection.find_one({"note_id": req.note_id, "user_id": user_id})
         if cached and cached.get("summary_data"):
+            log_usage_event(
+                user_id,
+                "summary_generated",
+                metadata={"note_id": req.note_id, "cached": True},
+            )
             return cached["summary_data"]
 
     user_query = {"$or": [{"user_id": ObjectId(user_id)}, {"user_id": user_id}]} if ObjectId.is_valid(user_id) else {"user_id": user_id}
@@ -924,7 +940,14 @@ async def generate_summary(req: GenerateRequest, user_id: str = Depends(get_curr
     ensure_study_related_note(note)
 
     try:
-        return build_and_cache_summary(note, user_id)
+        data = build_and_cache_summary(note, user_id)
+        log_usage_event(
+            user_id,
+            "summary_generated",
+            unit_code=note.get("unit_code"),
+            metadata={"note_id": req.note_id, "cached": False},
+        )
+        return data
     except Exception as e:
         raise handle_gemini_error(e)
 
@@ -999,6 +1022,16 @@ async def generate_quiz(req: QuizRequest, user_id: str = Depends(get_current_use
             quiz_payload["questions"] = verify_quiz_questions_against_note(
                 raw_questions, raw_extracted, client=client
             )
+        log_usage_event(
+            user_id,
+            "quiz_generated",
+            unit_code=note.get("unit_code"),
+            metadata={
+                "note_id": req.note_id,
+                "quiz_type": req.quiz_type,
+                "num_questions": len(raw_questions),
+            },
+        )
         return quiz_payload
     except Exception as e:
         raise handle_gemini_error(e)
@@ -1041,6 +1074,16 @@ async def verify_fact_against_note(
     result = verify_claim_against_note(req.claim, note_text, client=client)
     if note_title:
         result["note_title"] = note_title
+    log_usage_event(
+        user_id,
+        "fact_verify",
+        metadata={
+            "note_id": req.note_id,
+            "context_type": req.context_type,
+            "status": result.get("status"),
+            "confidence": result.get("confidence"),
+        },
+    )
     return result
 
 class StudyPlanRequest(BaseModel):
@@ -1082,6 +1125,7 @@ async def generate_flashcards(req: GenerateRequest, user_id: str = Depends(get_c
             response_format={"type": "json_object"},
             max_tokens=1000
         )
+        log_usage_event(user_id, "flashcards_generated", unit_code=note.get("unit_code"), metadata={"note_id": req.note_id})
         return json.loads(response.choices[0].message.content)
     except Exception as e:
         raise handle_gemini_error(e)
@@ -1122,6 +1166,7 @@ async def generate_mindmap(req: GenerateRequest, user_id: str = Depends(get_curr
             response_format={"type": "json_object"},
             max_tokens=1000
         )
+        log_usage_event(user_id, "mindmap_generated", unit_code=note.get("unit_code"), metadata={"note_id": req.note_id})
         return json.loads(response.choices[0].message.content)
     except Exception as e:
         raise handle_gemini_error(e)
@@ -1312,6 +1357,17 @@ async def generate_study_plan(
         study_plans_collection.delete_many({**user_query, "type": "adaptive_plan"})
         plan_doc["type"] = "adaptive_plan"
         study_plans_collection.insert_one(plan_doc)
+        log_usage_event(
+            user_id,
+            "study_plan_generated",
+            metadata={
+                "hours_per_day": hours_per_day,
+                "weeks": safe_weeks,
+                "has_notes": bool(notes),
+                "has_exams": bool(exams),
+                "has_custom_topics": bool(clean_topics),
+            },
+        )
 
         return plan_data
     except Exception as e:
@@ -1421,6 +1477,7 @@ def review_srs_flashcard(req: SRSReviewRequest, token: str = Depends(oauth2_sche
             "last_reviewed": datetime.now(timezone.utc).strftime("%Y-%m-%d")
         }}
     )
+    log_usage_event(user_id, "srs_review", unit_code=card.get("unit_code"), metadata={"rating": req.rating})
     return {"message": "Card reviewed", "next_review_date": next_date, "interval": interval}
 
 
@@ -1486,6 +1543,7 @@ async def ocr_scanned_note(
         res_db = notes_collection.insert_one(note_doc)
         note_doc["id"] = str(res_db.inserted_id)
         del note_doc["_id"]
+        log_usage_event(user_id, "ocr_upload", unit_code=note_doc["unit_code"], metadata={"title": title})
 
         return note_doc
     except Exception as e:
@@ -1595,6 +1653,12 @@ async def transcribe_lecture_audio(
             note_doc["user_id"] = str(note_doc["user_id"])
         if isinstance(note_doc.get("created_at"), datetime):
             note_doc["created_at"] = note_doc["created_at"].strftime("%Y-%m-%d %H:%M:%S")
+        log_usage_event(
+            user_id,
+            "audio_upload",
+            unit_code=note_doc["unit_code"],
+            metadata={"is_study_related": is_study_related, "title": title},
+        )
         return note_doc
     except Exception as e:
         if os.path.exists(file_path):
