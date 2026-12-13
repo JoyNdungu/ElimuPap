@@ -1,11 +1,99 @@
 from fastapi import APIRouter, HTTPException, status
-from database import users_collection
-from models.user import UserRegister, UserLogin
+from database import users_collection, db
+from models.user import UserRegister, UserLogin, ForgotPasswordRequest, ResetPasswordRequest
 from utils.auth import hash_password, verify_password, create_access_token
 from utils.analytics import log_usage_event
 from bson import ObjectId
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+import json
+import os
 import re
+import secrets
+import smtplib
+import urllib.request
+import urllib.error
+
+password_resets_collection = db["password_resets"]
+
+
+def _is_email_service_configured() -> bool:
+    resend_key = (os.getenv("RESEND_API_KEY") or "").strip()
+    smtp_user = (os.getenv("SMTP_USER") or "").strip()
+    smtp_pass = (os.getenv("SMTP_PASS") or "").strip()
+    return bool(resend_key or (smtp_user and smtp_pass))
+
+
+def _send_reset_email(recipient_email: str, student_name: str, code: str) -> None:
+    """Send 6-digit password reset code using Resend HTTP API or SMTP."""
+    subject = "ElimuPap Password Reset Code"
+    body_text = (
+        f"Hello {student_name or 'Student'},\n\n"
+        f"Your ElimuPap password reset verification code is: {code}\n\n"
+        "This code expires in 15 minutes. If you did not request a password reset, "
+        "you can safely ignore this email.\n\n"
+        "— ElimuPap Team"
+    )
+
+    resend_key = (os.getenv("RESEND_API_KEY") or "").strip()
+    if resend_key:
+        from_addr = (os.getenv("EMAIL_FROM") or "ElimuPap <onboarding@resend.dev>").strip()
+        payload = json.dumps({
+            "from": from_addr,
+            "to": [recipient_email],
+            "subject": subject,
+            "text": body_text,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {resend_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status >= 400:
+                    raise HTTPException(status_code=502, detail="Failed to send reset email via Resend.")
+            return
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")
+            print(f"[auth] Resend email error: {err_body}")
+            raise HTTPException(status_code=502, detail="Could not deliver password reset email.")
+        except Exception as e:
+            print(f"[auth] Resend connection error: {e}")
+            raise HTTPException(status_code=502, detail="Could not connect to email service.")
+
+    smtp_host = (os.getenv("SMTP_HOST") or "smtp.gmail.com").strip()
+    smtp_port = int((os.getenv("SMTP_PORT") or "587").strip())
+    smtp_user = (os.getenv("SMTP_USER") or "").strip()
+    smtp_pass = (os.getenv("SMTP_PASS") or "").strip()
+    from_addr = (os.getenv("EMAIL_FROM") or smtp_user).strip()
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = from_addr
+    msg["To"] = recipient_email
+    msg.set_content(body_text)
+
+    try:
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                server.starttls()
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+    except Exception as e:
+        print(f"[auth] SMTP email error: {e}")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not send password reset email. Please verify SMTP settings or try again later.",
+        )
 
 # APIRouter groups related endpoints together
 # All routes here are prefixed with /auth
@@ -208,3 +296,84 @@ def update_profile(body: dict, token: str = None):
             "language": user["language"]
         }
     }
+
+
+@router.post("/forgot-password")
+def forgot_password(payload: ForgotPasswordRequest):
+    """Generate and email a 6-digit password reset code (expires in 15 minutes)."""
+    if not _is_email_service_configured():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Password reset email is not configured on the server yet. "
+                "Add SMTP_USER and SMTP_PASS (Gmail App Password) or RESEND_API_KEY in Render Environment Variables."
+            ),
+        )
+
+    clean_email = payload.email.strip().lower()
+    if not clean_email or "@" not in clean_email:
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+
+    generic_msg = "If an account with that email exists, a 6-digit reset code has been sent to your inbox."
+    user = users_collection.find_one({"email": clean_email}) or users_collection.find_one(
+        {"email": {"$regex": f"^{re.escape(clean_email)}$", "$options": "i"}}
+    )
+    if not user:
+        return {"message": generic_msg}
+
+    code = f"{secrets.randbelow(900000) + 100000}"
+    now = datetime.now(timezone.utc)
+    password_resets_collection.delete_many({"email": clean_email})
+    password_resets_collection.insert_one({
+        "email": clean_email,
+        "user_id": user["_id"],
+        "code_hash": hash_password(code),
+        "attempts": 0,
+        "expires_at": now + timedelta(minutes=15),
+        "created_at": now,
+    })
+
+    _send_reset_email(user.get("email") or clean_email, user.get("name", "Student"), code)
+    return {"message": generic_msg}
+
+
+@router.post("/reset-password")
+def reset_password(payload: ResetPasswordRequest):
+    """Verify a 6-digit reset code and update the student's password."""
+    clean_email = payload.email.strip().lower()
+    clean_code = payload.code.strip()
+
+    reset_doc = password_resets_collection.find_one({"email": clean_email})
+    if not reset_doc:
+        raise HTTPException(status_code=400, detail="No active reset code found for this email. Request a new code.")
+
+    now = datetime.now(timezone.utc)
+    expires_at = reset_doc.get("expires_at")
+    if isinstance(expires_at, datetime) and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    if not expires_at or expires_at < now:
+        password_resets_collection.delete_many({"email": clean_email})
+        raise HTTPException(status_code=400, detail="Reset code has expired. Please request a new code.")
+
+    if int(reset_doc.get("attempts") or 0) >= 5:
+        password_resets_collection.delete_many({"email": clean_email})
+        raise HTTPException(status_code=429, detail="Too many incorrect attempts. Please request a new reset code.")
+
+    try:
+        code_ok = verify_password(clean_code, reset_doc["code_hash"])
+    except Exception:
+        code_ok = False
+
+    if not code_ok:
+        password_resets_collection.update_one({"_id": reset_doc["_id"]}, {"$inc": {"attempts": 1}})
+        raise HTTPException(status_code=400, detail="Invalid 6-digit reset code.")
+
+    users_collection.update_one(
+        {"_id": reset_doc["user_id"]},
+        {"$set": {"password": hash_password(payload.new_password)}},
+    )
+    password_resets_collection.delete_many({"email": clean_email})
+    log_usage_event(str(reset_doc["user_id"]), "password_reset")
+
+    return {"message": "Password reset successfully! You can now log in with your new password."}

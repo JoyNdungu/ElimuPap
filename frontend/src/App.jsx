@@ -5,9 +5,10 @@ import ProtectedRoute from './components/ProtectedRoute';
 import OfflineBanner from './components/OfflineBanner';
 import PomodoroTimer from './components/PomodoroTimer';
 
-import LandingPage      from './pages/LandingPage';
-import LoginPage        from './pages/LoginPage';
-import RegisterPage     from './pages/RegisterPage';
+import LandingPage        from './pages/LandingPage';
+import LoginPage          from './pages/LoginPage';
+import RegisterPage       from './pages/RegisterPage';
+import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import DashboardPage    from './pages/DashboardPage';
 import NotesPage        from './pages/NotesPage';
 import NoteViewerPage   from './pages/NoteViewerPage';
@@ -22,7 +23,7 @@ import ProfilePage    from './pages/ProfilePage';
 function GlobalStudyTimer() {
   const { user } = useAuth();
   const location = useLocation();
-  const publicPaths = ['/', '/login', '/register'];
+  const publicPaths = ['/', '/login', '/register', '/forgot-password'];
   if (!user || publicPaths.includes(location.pathname)) return null;
   return <PomodoroTimer />;
 }
@@ -36,9 +37,10 @@ export default function App() {
           <GlobalStudyTimer />
           <Routes>
           {/* ── Public routes ── */}
-          <Route path="/"         element={<LandingPage />} />
-          <Route path="/login"    element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/"                element={<LandingPage />} />
+          <Route path="/login"           element={<LoginPage />} />
+          <Route path="/register"        element={<RegisterPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
 
           {/* ── Protected routes ── */}
           <Route
