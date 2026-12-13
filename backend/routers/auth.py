@@ -18,14 +18,40 @@ password_resets_collection = db["password_resets"]
 
 
 def _is_email_service_configured() -> bool:
+    brevo_key = (os.getenv("BREVO_API_KEY") or "").strip()
     resend_key = (os.getenv("RESEND_API_KEY") or "").strip()
     smtp_user = (os.getenv("SMTP_USER") or "").strip()
     smtp_pass = (os.getenv("SMTP_PASS") or "").strip()
-    return bool(resend_key or (smtp_user and smtp_pass))
+    return bool(brevo_key or resend_key or (smtp_user and smtp_pass))
+
+
+def _post_json_email(url: str, headers: dict, payload_obj: dict, provider_name: str) -> None:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload_obj).encode("utf-8"),
+        headers={**headers, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if resp.status >= 400:
+                raise HTTPException(status_code=502, detail=f"Failed to send reset email via {provider_name}.")
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        print(f"[auth] {provider_name} email error: {err_body}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"{provider_name} rejected email delivery (HTTP {e.code}). Check your API key and verified sender email.",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[auth] {provider_name} connection error: {e}")
+        raise HTTPException(status_code=502, detail=f"Could not connect to {provider_name} email service.")
 
 
 def _send_reset_email(recipient_email: str, student_name: str, code: str) -> None:
-    """Send 6-digit password reset code using Resend HTTP API or SMTP."""
+    """Send 6-digit password reset code using Brevo/Resend HTTPS API or SMTP."""
     subject = "ElimuPap Password Reset Code"
     body_text = (
         f"Hello {student_name or 'Student'},\n\n"
@@ -35,41 +61,47 @@ def _send_reset_email(recipient_email: str, student_name: str, code: str) -> Non
         "— ElimuPap Team"
     )
 
+    brevo_key = (os.getenv("BREVO_API_KEY") or "").strip()
+    if brevo_key:
+        sender_email = (os.getenv("EMAIL_FROM") or os.getenv("SMTP_USER") or "").strip()
+        if not sender_email:
+            raise HTTPException(
+                status_code=503,
+                detail="Set EMAIL_FROM (your verified Brevo sender email) alongside BREVO_API_KEY in Render.",
+            )
+        _post_json_email(
+            "https://api.brevo.com/v3/smtp/email",
+            {"api-key": brevo_key},
+            {
+                "sender": {"name": "ElimuPap", "email": sender_email},
+                "to": [{"email": recipient_email, "name": student_name or "Student"}],
+                "subject": subject,
+                "textContent": body_text,
+            },
+            "Brevo",
+        )
+        return
+
     resend_key = (os.getenv("RESEND_API_KEY") or "").strip()
     if resend_key:
         from_addr = (os.getenv("EMAIL_FROM") or "ElimuPap <onboarding@resend.dev>").strip()
-        payload = json.dumps({
-            "from": from_addr,
-            "to": [recipient_email],
-            "subject": subject,
-            "text": body_text,
-        }).encode("utf-8")
-        req = urllib.request.Request(
+        _post_json_email(
             "https://api.resend.com/emails",
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {resend_key}",
-                "Content-Type": "application/json",
+            {"Authorization": f"Bearer {resend_key}"},
+            {
+                "from": from_addr,
+                "to": [recipient_email],
+                "subject": subject,
+                "text": body_text,
             },
-            method="POST",
+            "Resend",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                if resp.status >= 400:
-                    raise HTTPException(status_code=502, detail="Failed to send reset email via Resend.")
-            return
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="ignore")
-            print(f"[auth] Resend email error: {err_body}")
-            raise HTTPException(status_code=502, detail="Could not deliver password reset email.")
-        except Exception as e:
-            print(f"[auth] Resend connection error: {e}")
-            raise HTTPException(status_code=502, detail="Could not connect to email service.")
+        return
 
     smtp_host = (os.getenv("SMTP_HOST") or "smtp.gmail.com").strip()
     smtp_port = int((os.getenv("SMTP_PORT") or "587").strip())
     smtp_user = (os.getenv("SMTP_USER") or "").strip()
-    smtp_pass = (os.getenv("SMTP_PASS") or "").strip()
+    smtp_pass = (os.getenv("SMTP_PASS") or "").replace(" ", "").strip()
     from_addr = (os.getenv("EMAIL_FROM") or smtp_user).strip()
 
     msg = EmailMessage()
@@ -78,22 +110,40 @@ def _send_reset_email(recipient_email: str, student_name: str, code: str) -> Non
     msg["To"] = recipient_email
     msg.set_content(body_text)
 
-    try:
-        if smtp_port == 465:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
-                server.starttls()
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-    except Exception as e:
-        print(f"[auth] SMTP email error: {e}")
-        raise HTTPException(
-            status_code=502,
-            detail="Could not send password reset email. Please verify SMTP settings or try again later.",
-        )
+    ports_to_try = [465, 587] if smtp_port == 465 else [smtp_port, 465]
+    last_err = None
+    for port in ports_to_try:
+        try:
+            if port == 465:
+                with smtplib.SMTP_SSL(smtp_host, port, timeout=12) as server:
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(smtp_host, port, timeout=12) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+            return
+        except smtplib.SMTPAuthenticationError as e:
+            print(f"[auth] SMTP auth failed on port {port}: {e}")
+            raise HTTPException(
+                status_code=502,
+                detail="Gmail rejected SMTP_USER / SMTP_PASS. Ensure 2-Step Verification is ON and use a 16-character Gmail App Password.",
+            )
+        except Exception as e:
+            last_err = e
+            print(f"[auth] SMTP error on port {port}: {type(e).__name__}: {e}")
+
+    err_type = type(last_err).__name__ if last_err else "SMTPError"
+    raise HTTPException(
+        status_code=502,
+        detail=(
+            f"SMTP connection failed ({err_type}). Note: Render Free Tier often blocks outbound SMTP ports 587/465 — "
+            "switch to BREVO_API_KEY + EMAIL_FROM (uses HTTPS port 443 and sends to any student email)."
+        ),
+    )
 
 # APIRouter groups related endpoints together
 # All routes here are prefixed with /auth
