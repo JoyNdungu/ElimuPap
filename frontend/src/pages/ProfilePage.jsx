@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
@@ -11,6 +12,7 @@ const LANGUAGES = [
 
 export default function ProfilePage() {
   const { user, setUser, token } = useAuth();
+  const navigate = useNavigate();
   const [form, setForm] = useState({
     name: user?.name || '',
     university: user?.university || '',
@@ -207,6 +209,27 @@ export default function ProfilePage() {
               {saving ? 'Saving...' : 'Save Changes'}
             </button>
           </form>
+
+          {/* ── Interactive App Guide ── */}
+          <section
+            className="mt-10 p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-slide-up"
+            style={{ backgroundColor: '#1F1F2A', border: '1px solid rgba(255,255,255,0.05)' }}
+            aria-labelledby="app-guide-title"
+          >
+            <div>
+              <h2 id="app-guide-title" className="text-white font-semibold text-base">Need a quick refresher?</h2>
+              <p className="text-xs mt-1 leading-relaxed" style={{ color: '#9ca3af' }}>
+                Replay the interactive tour to learn how to upload notes, use AI study tools, chat with the tutor, and plan your revision.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/dashboard?tour=1')}
+              className="px-4 py-2.5 rounded-xl text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] transition-colors whitespace-nowrap"
+            >
+              Replay App Guide
+            </button>
+          </section>
 
           {/* ── Supervisor / Researcher Analytics Report ── */}
           <section className="mt-10 pt-6 border-t border-white/10">

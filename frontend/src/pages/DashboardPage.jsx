@@ -1,14 +1,15 @@
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import Sidebar from '../components/Sidebar';
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import api from '../api/axios';
-import { Search, Layers, Mic, FileAudio } from '../components/Icons';
+import { Search, Layers, Mic, FileAudio, HelpCircle } from '../components/Icons';
 import GlobalSearchModal from '../components/GlobalSearchModal';
 import ExamCountdownWidget from '../components/ExamCountdownWidget';
 import SpacedRepetitionModal from '../components/SpacedRepetitionModal';
 import AudioRecorderModal from '../components/AudioRecorderModal';
+import OnboardingTour from '../components/OnboardingTour';
 
 function getGreeting() {
   const h = new Date().getHours();
@@ -31,6 +32,21 @@ export default function DashboardPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [srsOpen, setSrsOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
+  const [tourParams, setTourParams] = useSearchParams();
+  const tourRequested = tourParams.get('tour') === '1';
+
+  const handleTourClose = useCallback(() => {
+    if (!tourParams.has('tour')) return;
+    const next = new URLSearchParams(tourParams);
+    next.delete('tour');
+    setTourParams(next, { replace: true });
+  }, [tourParams, setTourParams]);
+
+  const handleReplayTour = useCallback(() => {
+    const next = new URLSearchParams(tourParams);
+    next.set('tour', '1');
+    setTourParams(next);
+  }, [tourParams, setTourParams]);
 
   const firstName = user?.name?.split(' ')[0] || 'Guest';
   const avatarName = encodeURIComponent(user?.name || 'Guest');
@@ -113,6 +129,15 @@ export default function DashboardPage() {
 
             {/* Quick Feature Actions */}
             <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap w-full sm:w-auto">
+              <button
+                onClick={handleReplayTour}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition shadow-sm ${actionBtnCls}`}
+                title="Replay the interactive app guide"
+              >
+                <HelpCircle className={`w-3.5 h-3.5 ${mutedClr}`} />
+                <span>Guide</span>
+              </button>
+
               <button
                 onClick={() => setSearchOpen(true)}
                 className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition shadow-sm ${actionBtnCls}`}
@@ -349,7 +374,7 @@ export default function DashboardPage() {
                 <svg className="w-4 h-4 text-slate-400 opacity-50 group-hover:opacity-100 transition-opacity" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12h15m0 0l-6.75-6.75M19.5 12l-6.75 6.75" /></svg>
               </Link>
 
-              <Link to="/notes" className={`flex items-center justify-between p-4 rounded-xl group transition-colors ${quickActionCls}`}>
+              <Link to="/notes" data-tour="study-tools" className={`flex items-center justify-between p-4 rounded-xl group transition-colors ${quickActionCls}`}>
                 <div className="flex items-center gap-4">
                   <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${insetBoxCls}`}>
                     <svg className={`w-5 h-5 ${isDark ? 'text-slate-300' : 'text-slate-700'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}><path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" /></svg>
@@ -431,6 +456,12 @@ export default function DashboardPage() {
           </div>
         </main>
       </div>
+
+      <OnboardingTour
+        userId={user?.id || user?.email}
+        requested={tourRequested}
+        onClose={handleTourClose}
+      />
 
       {/* Global Modals */}
       <GlobalSearchModal isOpen={searchOpen} onClose={() => setSearchOpen(false)} />

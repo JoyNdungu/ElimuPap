@@ -10,15 +10,15 @@ const NAV = [
     icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}><path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12l8.954-8.955c.44-.439 1.152-.439 1.592 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25" /></svg>
   },
   {
-    to: '/notes', label: 'Library',
+    to: '/notes', label: 'Library', tour: 'library',
     icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}><path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" /></svg>
   },
   {
-    to: '/study-plan', label: 'Study Plan',
+    to: '/study-plan', label: 'Study Plan', tour: 'study-plan',
     icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}><path strokeLinecap="round" strokeLinejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5m-9-6h.008v.008H12v-.008zM12 15h.008v.008H12V15zm0 2.25h.008v.008H12v-.008zM9.75 15h.008v.008H9.75V15zm0 2.25h.008v.008H9.75v-.008zM7.5 15h.008v.008H7.5V15zm0 2.25h.008v.008H7.5v-.008zm6.75-4.5h.008v.008h-.008v-.008zm0 2.25h.008v.008h-.008V15zm0 2.25h.008v.008h-.008v-.008zm2.25-4.5h.008v.008H16.5v-.008zm0 2.25h.008v.008H16.5V15z" /></svg>
   },
   {
-    to: '/tutor', label: 'AI Tutor',
+    to: '/tutor', label: 'AI Tutor', tour: 'tutor',
     icon: <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}><path strokeLinecap="round" strokeLinejoin="round" d="M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H7.5A2.25 2.25 0 005.25 6.75v10.5a2.25 2.25 0 002.25 2.25z" /></svg>
   },
 ];
@@ -101,6 +101,7 @@ export default function Sidebar({ hideMobileHeader = false, hideMobileNav = fals
         <div className="px-4 mb-4">
           <NavLink
             to="/notes/upload"
+            data-tour="upload-desktop"
             className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] transition-colors shadow-sm active:scale-[0.98]"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
@@ -113,7 +114,13 @@ export default function Sidebar({ hideMobileHeader = false, hideMobileNav = fals
         {/* Desktop Navigation Links */}
         <nav className="flex-1 px-3 space-y-1.5 overflow-y-auto">
           {NAV.map(item => (
-            <NavLink key={item.to} to={item.to} end={item.end} style={desktopLink}>
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              data-tour={item.tour ? `${item.tour}-desktop` : undefined}
+              style={desktopLink}
+            >
               {item.icon}
               <span>{item.label}</span>
             </NavLink>
@@ -264,6 +271,7 @@ export default function Sidebar({ hideMobileHeader = false, hideMobileNav = fals
         {/* Library */}
         <NavLink
           to="/notes"
+          data-tour="library-mobile"
           className={({ isActive }) => `flex flex-col items-center justify-center py-1 px-3 rounded-xl transition ${
             isActive ? 'text-[#2563EB]' : 'text-gray-400 hover:text-slate-900 dark:hover:text-white'
           }`}
@@ -277,6 +285,7 @@ export default function Sidebar({ hideMobileHeader = false, hideMobileNav = fals
         {/* Prominent Center Upload Action */}
         <NavLink
           to="/notes/upload"
+          data-tour="upload-mobile"
           className="flex flex-col items-center justify-center -mt-5"
           aria-label="Upload document"
         >
@@ -293,6 +302,7 @@ export default function Sidebar({ hideMobileHeader = false, hideMobileNav = fals
         {/* Study Plan */}
         <NavLink
           to="/study-plan"
+          data-tour="study-plan-mobile"
           className={({ isActive }) => `flex flex-col items-center justify-center py-1 px-3 rounded-xl transition ${
             isActive ? 'text-[#2563EB]' : 'text-gray-400 hover:text-slate-900 dark:hover:text-white'
           }`}
@@ -306,6 +316,7 @@ export default function Sidebar({ hideMobileHeader = false, hideMobileNav = fals
         {/* AI Tutor */}
         <NavLink
           to="/tutor"
+          data-tour="tutor-mobile"
           className={({ isActive }) => `flex flex-col items-center justify-center py-1 px-3 rounded-xl transition ${
             isActive ? 'text-[#2563EB]' : 'text-gray-400 hover:text-slate-900 dark:hover:text-white'
           }`}
